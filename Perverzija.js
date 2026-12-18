@@ -1,19 +1,19 @@
 // Rex 模块：Perverzija Tube（tube.perverzija.com）
 // 列表 / 分类 / 搜索 / 详情 / 播放。
-// 播放链路：详情页 iframe -> xtremestream 播放器页取 vt -> proto_api castsign 取 ct
-//          -> op=castmaster 生成标准 HLS（EXT-X-KEY + castseg 分片，原生播放器可直接解密播放）
+// 播放链路：详情页 iframe -> XtremeStream 播放器页 -> xs1.php HLS master/变体
 var SITE = "https://tube.perverzija.com";
 var XS = "https://perv.xtremestream.xyz";
 var UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-var WidgetMetadata = {
+WidgetMetadata = {
   id: "user.perverzija",
   title: "Perverzija Tube",
-  description: "tube.perverzija.com 列表、片商、标签、搜索与 XtremeStream 播放源",
+  description: "Forward · tube.perverzija.com 列表、片商、标签、搜索与 XtremeStream HLS 播放源",
   author: "Tiamo",
-  version: "1.2.0",
+  version: "1.3.0",
   requiredVersion: "0.0.2",
+  site: SITE,
   detailCacheDuration: 30,
   search: {
     title: "Perverzija 搜索",
@@ -219,7 +219,7 @@ async function getText(url, referer) {
   return typeof d === "string" ? d : JSON.stringify(d || "");
 }
 
-// proto_api 的 castmaster / castmedia 需要 X-XS-P 头
+// XtremeStream 播放接口的通用请求头
 async function getTextHdr(url, referer, extra) {
   var h = headers(referer);
   if (extra) for (var k in extra) if (extra.hasOwnProperty(k)) h[k] = extra[k];
@@ -599,7 +599,7 @@ async function loadActorList(params) {
 var STREAM_CACHE = {};
 var STREAM_TTL = 10 * 60 * 1000;
 
-// proto_api 对 m3u8 也返回 application/octet-stream，桥接层可能给 base64，这里统一还原成文本
+// 播放接口可能返回 application/octet-stream 或 base64，这里统一还原成文本
 var B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 function base64Decode(text) {
@@ -640,7 +640,7 @@ function utf8FromBinary(bin) {
   return out;
 }
 
-// proto_api 对 m3u8 返回 application/octet-stream，桥接层可能给 base64，这里统一还原成文本
+// 播放接口可能返回 application/octet-stream 或 base64，这里统一还原成文本
 function binaryToText(body) {
   var text = String(body == null ? "" : body);
   if (text.indexOf("#EXT") >= 0) return text;
@@ -662,115 +662,108 @@ async function playlistAlive(playlistUrl, referer) {
   }
 }
 
-// 播放器页取 vt，castsign 取 ct，产出 castmaster / castmedia 线路
+// 播放器页取新版 xs1 HLS master，筛出可用画质线路
 async function resolveStream(url, detailUrl, preset) {
   var d = preset || (await parseDetail(url));
   if (!d.videoId) throw new Error("未找到播放器 id，可能影片无源");
   var cached = STREAM_CACHE[d.videoId];
   if (cached && Date.now() - cached.t < STREAM_TTL) return { detail: d, lines: cached.lines };
-  // 站点会随机分配 xtremestream 子域，部分子域（如 j2.*）用旧版 xs1 接口且被 Cloudflare 拦原生播放器。
-  // 视频 id 全局通用，因此任一 ftk 播放器子域都能签发 vt/ct，逐个尝试直到拿到令牌。
+
+  // XtremeStream 新版播放器直接由 xs1.php?data=VIDEO_ID 返回 HLS master。
+  // 不再依赖旧版令牌签发链路。
   var bases = [];
   function pushBase(b) {
-    if (b && bases.indexOf(b) < 0) bases.push(b);
+    if (b && bases.indexOf(b) < 0) bases.push(String(b).replace(/\/$/, ""));
   }
   pushBase(d.embed);
-  pushBase(XS);
-  pushBase("https://pervm1.xtremestream.xyz");
+  pushBase("https://pervl11.xtremestream.xyz");
   pushBase("https://pervl5.xtremestream.xyz");
-  pushBase("https://pervm2.xtremestream.xyz");
-  var playerReferer = detailUrl || url;
-  var base = "";
-  var vt = "";
-  var playerUrl = "";
+  pushBase("https://pervm1.xtremestream.xyz");
+
+  function absoluteUrl(base, value) {
+    var v = String(value || "").trim();
+    if (!v) return "";
+    if (/^https?:\/\//i.test(v)) return v;
+    if (v.indexOf("//") === 0) return "https:" + v;
+    if (v.charAt(0) === "/") return base + v;
+    return base + "/" + v;
+  }
+  function loaderUrl(base, page) {
+    var m = String(page || "").match(/m3u8_loader_url\s*=\s*[`'"]([^`'"]+)[`'"]/i);
+    if (m && m[1]) {
+      var raw = m[1].trim();
+      if (/data=$/i.test(raw)) return absoluteUrl(base, raw) + d.videoId;
+      if (/[?&]data=$/i.test(raw)) return absoluteUrl(base, raw) + d.videoId;
+      return absoluteUrl(base, raw);
+    }
+    return base + "/player/xs1.php?data=" + encodeURIComponent(d.videoId);
+  }
+
+  var masterUrl = "";
+  var playerUrl = detailUrl || url;
   var lastErr = "";
   for (var bi = 0; bi < bases.length; bi++) {
-    var tryUrl = bases[bi] + "/player/index.php?data=" + d.videoId;
-    var page = "";
+    var base = bases[bi];
+    var tryUrl = base + "/player/index.php?data=" + encodeURIComponent(d.videoId);
     try {
-      page = await getText(tryUrl, playerReferer);
+      var page = await getText(tryUrl, playerUrl);
+      var candidate = loaderUrl(base, page);
+      var body = binaryToText(await getTextHdr(candidate, tryUrl, { Accept: "*/*" }));
+      if (body.indexOf("#EXTM3U") >= 0) {
+        masterUrl = candidate;
+        playerUrl = tryUrl;
+        break;
+      }
+      lastErr = "未返回 HLS master";
     } catch (e) {
       lastErr = String(e && e.message ? e.message : e);
-      continue;
     }
-    var vtM = page.match(/boot\(\s*["']?[0-9a-fA-F]{32}["']?\s*,\s*["']([^"']+)["']/);
-    if (vtM) {
-      base = bases[bi];
-      vt = String(vtM[1]).replace(/\s+/g, "");
-      playerUrl = tryUrl;
-      break;
-    }
-    lastErr = "该子域无 ftk 令牌";
   }
-  if (!vt) throw new Error("播放器页未返回 vt 令牌" + (lastErr ? "：" + lastErr : ""));
-  var apiBase = base + "/player/proto_api.php?data=" + d.videoId;
-  var vtParam = "&vt=" + encodeURIComponent(vt);
-  var signResp = await Widget.http.get(apiBase + "&op=castsign" + vtParam, {
-    headers: {
-      "User-Agent": UA,
-      "X-XS-P": "1",
-      Referer: playerUrl,
-      Accept: "*/*",
-    },
-  });
-  var ct = String((signResp && signResp.data) || "").replace(/\s+/g, "");
-  if (!ct || ct.indexOf("forbidden") === 0) throw new Error("castsign 签名失败");
-  // master 与 castmedia 都必须带 vt；castmaster 返回的变体地址自带完整签名（含新 ct）
-  var cm = apiBase + vtParam + "&ct=" + encodeURIComponent(ct) + "&op=castmaster";
-  // 默认线路 = 最高画质；自适应档只作兜底放在最后
-  var autoLine = { name: "自动（自适应）", description: "HLS · XtremeStream 自适应码率（兜底）", url: cm };
-  var master = "";
-  try {
-    master = binaryToText(await getTextHdr(cm, playerUrl, { "X-XS-P": "1", Accept: "*/*" }));
-  } catch (e) {}
+  if (!masterUrl) throw new Error("XtremeStream 播放源不可用" + (lastErr ? "：" + lastErr : ""));
+
+  var master = binaryToText(await getTextHdr(masterUrl, playerUrl, { Accept: "*/*" }));
   var quals = [];
-  var re = /#EXT-X-STREAM-INF:[^\n]*RESOLUTION=(\d+)x(\d+)[^\n]*\n(\S+)/g;
+  var re = /#EXT-X-STREAM-INF:([^\n]*)\n([^\n#]+)/g;
   var mm;
   while ((mm = re.exec(master))) {
-    var lineUrl = String(mm[3]).trim();
-    var qm = lineUrl.match(/[?&]q=(\d+)/);
-    if (!qm) continue;
+    var attrs = mm[1] || "";
+    var lineUrl = absoluteUrl(masterUrl.replace(/\/[^\/]*$/, ""), String(mm[2] || "").trim());
+    if (!lineUrl) continue;
+    var qm = attrs.match(/RESOLUTION=(\d+)x(\d+)/i);
+    var bw = attrs.match(/BANDWIDTH=(\d+)/i);
     quals.push({
-      q: qm[1],
-      label: qm[1] + "p",
-      w: parseInt(mm[1], 10),
-      h: parseInt(mm[2], 10),
+      q: qm ? qm[2] : "auto",
+      label: qm ? qm[2] + "p" : "自动",
+      w: qm ? parseInt(qm[1], 10) : 0,
+      h: qm ? parseInt(qm[2], 10) : 0,
+      bandwidth: bw ? parseInt(bw[1], 10) : 0,
       url: lineUrl,
     });
   }
-  var parsed = quals.length > 0;
-  if (!parsed) {
-    var fallbackQ = ["1080", "720", "480"];
-    for (var qi = 0; qi < fallbackQ.length; qi++) {
-      var fl = fallbackQ[qi];
-      quals.push({
-        q: fl,
-        label: fl + "p",
-        w: fl === "1080" ? 1920 : fl === "720" ? 1280 : 854,
-        h: parseInt(fl, 10),
-        url: apiBase + vtParam + "&ct=" + encodeURIComponent(ct) + "&op=castmedia&q=" + fl,
-      });
-    }
-  }
-  quals.sort(function (a, b) {
-    return parseInt(b.q, 10) - parseInt(a.q, 10);
-  });
+  quals.sort(function (a, b) { return (b.h || 0) - (a.h || 0) || b.bandwidth - a.bandwidth; });
+
   var lines = [];
   for (var i = 0; i < quals.length; i++) {
     if (!(await playlistAlive(quals[i].url, playerUrl))) continue;
     lines.push({
       name: quals[i].label,
-      description:
-        "HLS · " + quals[i].label + (quals[i].h ? " · " + quals[i].w + "x" + quals[i].h : "") + " · XtremeStream",
+      description: "HLS · " + quals[i].label + (quals[i].w ? " · " + quals[i].w + "x" + quals[i].h : "") + " · XtremeStream",
       url: quals[i].url,
+      playerType: "app",
+      customHeaders: { "User-Agent": UA, Referer: playerUrl },
     });
   }
-  // 自适应 master 始终兜底放最后
-  lines.push(autoLine);
+  // 即使变体探测受 Forward 网络层限制，也保留已验证为 HLS master 的自适应线路。
+  lines.push({
+    name: "自动（自适应）",
+    description: "HLS · XtremeStream 自适应码率",
+    url: masterUrl,
+    playerType: "app",
+    customHeaders: { "User-Agent": UA, Referer: playerUrl },
+  });
   STREAM_CACHE[d.videoId] = { t: Date.now(), lines: lines };
   return { detail: d, lines: lines };
 }
-
 async function loadDetail(link) {
   var url = String(link || "").split("#")[0];
   if (!/^https?:\/\//.test(url)) url = SITE + "/" + url.replace(/^\//, "");
@@ -799,12 +792,13 @@ async function loadDetail(link) {
     id: url,
     type: "detail",
     mediaType: "movie",
-    playerType: "app",
     title: d.title || "未命名",
     link: url,
     description: [d.studio, d.stars, d.tags].filter(Boolean).join(" · ").slice(0, 300) || d.desc,
     duration: d.seconds || 0,
     durationText: prettyDuration(d.seconds),
+    playerType: "app",
+    customHeaders: { "User-Agent": UA, Referer: url },
   };
   withImages(item, d.cover || "");
 
@@ -838,11 +832,12 @@ async function loadDetail(link) {
         id: l.url,
         type: "url",
         mediaType: "movie",
-        playerType: "app",
         title: l.name,
         link: url,
         videoUrl: l.url,
         description: l.description,
+        playerType: "app",
+        customHeaders: l.customHeaders,
       };
     });
   } catch (e) {
@@ -859,5 +854,7 @@ async function loadResource(params) {
   if (!/^https?:\/\//.test(link)) link = SITE + "/" + link.replace(/^\//, "");
   var r = await resolveStream(link, link);
   if (!r.lines.length) throw new Error("没有可用线路");
-  return r.lines;
+  return r.lines.map(function (line) {
+    return Object.assign({ playerType: "app", customHeaders: { "User-Agent": UA, Referer: link } }, line);
+  });
 }
