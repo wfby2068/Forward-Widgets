@@ -98,7 +98,7 @@ try {
   var doneArg = { headers: outHeaders };
 
   if (!url || !M3U8_RE.test(url)) {
-    logg("非 m3u8 请求，跳过");
+    logg("非 m3u8 请求，跳过 UA=" + String(getHeader(headers, "User-Agent") || "").slice(0, 60));
     $done(doneArg);
   } else {
     var psid = getHeader(headers, "X-Playback-Session-Id");
