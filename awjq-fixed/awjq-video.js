@@ -16,7 +16,7 @@ var CONF = {
   UA: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 };
 
-var M3U8_RE = /\.m3u8(\?|#|$)/i;
+var M3U8_RE = /(\.m3u8(\?|#|$)|\/m3m\/)/i; // 2026-12-24 实测列表地址为 /m3m/<hex> 无后缀
 
 function logg() {
   if (!CONF.LOG) return;
