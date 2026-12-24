@@ -90,7 +90,11 @@ try {
   if (typeof $response !== "undefined" && $response && $request && /\.(ts|key)([?#]|$)/i.test($request.url || "")) {
     $task.fetch({ url: $request.url, headers: { "User-Agent": CONF.UA } }).then(function (resp) {
       logg("seg代抓", resp.statusCode, resp.bodyBytes ? resp.bodyBytes.byteLength : 0);
-      $done({ bodyBytes: resp.bodyBytes });
+      var h = {};
+      var rh = resp.headers || {};
+      for (var k in rh) { if (rh.hasOwnProperty(k) && k.toLowerCase() !== "content-length" && k.toLowerCase() !== "content-encoding") h[k] = rh[k]; }
+      if (resp.bodyBytes) h["Content-Length"] = String(resp.bodyBytes.byteLength);
+      $done({ bodyBytes: resp.bodyBytes, headers: h });
     }, function (reason) { logg("seg代抓失败", reason); $done({}); });
   } else {
   var req = (typeof $request !== "undefined" && $request) || {};
