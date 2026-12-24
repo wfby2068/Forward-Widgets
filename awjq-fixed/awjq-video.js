@@ -9,7 +9,7 @@ var CONF = {
   CDN_HOST: "d39jna88gmha0l.cloudfront.net", // 主换域目标，失效时换这里
   REQUIRE_PSID: false,                       // true = 仅当出现 X-Playback-Session-Id 才弹通知
   DEDUP_TTL: 600,                            // 同一条 m3u8 在 N 秒内只提示一次
-  LOG: false
+  LOG: true
 };
 
 var M3U8_RE = /\.m3u8(\?|#|$)/i;
