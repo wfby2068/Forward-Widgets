@@ -9,7 +9,7 @@ var CONF = {
   CDN_HOST: "d39jna88gmha0l.cloudfront.net", // 主换域目标，失效时换这里
   REQUIRE_PSID: false,                       // true = 仅当出现 X-Playback-Session-Id 才弹通知
   DEDUP_TTL: 600,                            // 同一条 m3u8 在 N 秒内只提示一次
-  LOG: true,
+  LOG: false,
   // 2026-12-24 实测：分片/密钥服务器按 UA 拦截（无浏览器 UA 返回 403，
   // Safari UA 返回 200）。Safari 直开 m3u8 时 AVPlayer 的 UA 会被拒，
   // 故对播放相关请求统一改写为 Safari UA。

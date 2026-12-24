@@ -31,7 +31,7 @@ var CFG = {
   stripAds: true,        // 是否剔除广告节点
   resetErrcode: true,    // 是否把 errcode 归零（原版行为）
   resign: true,          // 是否重算 sign / 补 timestamp
-  log: true,            // 诊断日志，QX 日志面板可见；排查时置 true
+  log: false,            // 诊断日志，QX 日志面板可见；排查时置 true
   maxDepth: 40,          // 递归深度上限，防超深 JSON 爆栈
   objectSignMode: "legacy", // legacy = String(v)（原版）；json = JSON.stringify(v)
   dropContentLength: true   // 改包后删掉 content-length，避免长度不符被拒
