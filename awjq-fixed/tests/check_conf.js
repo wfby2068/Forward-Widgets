@@ -57,9 +57,9 @@ for (const r of rewrites) {
     // 用样例 URL 验证正则会命中
     const isM3u8 = /m3u8/.test(parts[0]);
     const samples = isM3u8
-      ? ["https://x.example.com/a/0123456789abcdef0123456789abcdef/0123456789abcdef0123456789abcdef.m3u8?t=1",
-         "https://p2.fhszxjoyg.cc/v1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.m3u8",
-         "https://cdn.example.cc/v/abc.m3u8#frag"]
+      ? ["https://yd-coqr-10play.bustvg.cn/videos5/0123456789abcdef0123456789abcdef/0123456789abcdef0123456789abcdef.m3u8?t=1",
+         "https://tp1.xafakw.cn/videos5/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0.ts?t=1",
+         "https://tp1.xafakw.cn/videos5/abc/crypt.key?t=1"]
       : ["https://p2.fhszxjoyg.cc/api.php/api/index", "https://p2.fhszxjoyg.cc/api.php/api/user/info"];
     const hit = samples.every((u) => re.test(u));
     ok("第" + r.line + "行 正则命中样例", hit, parts[0]);

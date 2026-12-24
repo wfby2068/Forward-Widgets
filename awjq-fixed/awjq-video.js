@@ -9,7 +9,11 @@ var CONF = {
   CDN_HOST: "d39jna88gmha0l.cloudfront.net", // 主换域目标，失效时换这里
   REQUIRE_PSID: false,                       // true = 仅当出现 X-Playback-Session-Id 才弹通知
   DEDUP_TTL: 600,                            // 同一条 m3u8 在 N 秒内只提示一次
-  LOG: true
+  LOG: true,
+  // 2026-12-24 实测：分片/密钥服务器按 UA 拦截（无浏览器 UA 返回 403，
+  // Safari UA 返回 200）。Safari 直开 m3u8 时 AVPlayer 的 UA 会被拒，
+  // 故对播放相关请求统一改写为 Safari UA。
+  UA: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 };
 
 var M3U8_RE = /\.m3u8(\?|#|$)/i;
@@ -85,10 +89,17 @@ try {
   var req = (typeof $request !== "undefined" && $request) || {};
   var url = req.url || "";
   var headers = req.headers || {};
+  // 改写 UA（大小写键都清掉再写标准键）
+  var outHeaders = {};
+  for (var hk in headers) {
+    if (headers.hasOwnProperty(hk) && hk.toLowerCase() !== "user-agent") outHeaders[hk] = headers[hk];
+  }
+  outHeaders["User-Agent"] = CONF.UA;
+  var doneArg = { headers: outHeaders };
 
   if (!url || !M3U8_RE.test(url)) {
     logg("非 m3u8 请求，跳过");
-    $done({});
+    $done(doneArg);
   } else {
     var psid = getHeader(headers, "X-Playback-Session-Id");
     var ref = getHeader(headers, "Referer") || getHeader(headers, "Origin") || "";
@@ -96,10 +107,10 @@ try {
     var shouldFire = CONF.REQUIRE_PSID ? !!psid : true;
     if (!shouldFire) {
       logg("缺 X-Playback-Session-Id，跳过（REQUIRE_PSID=true）");
-      $done({});
+      $done(doneArg);
     } else {
       var m = /^(https?:)\/\/([^\/?#]+)([\s\S]*)$/i.exec(url);
-      if (!m) { logg("URL 解析失败"); $done({}); }
+      if (!m) { logg("URL 解析失败"); $done(doneArg); }
       else {
         var scheme = m[1];
         var host = m[2];
@@ -110,7 +121,7 @@ try {
         var key = hash(rest);
         if (seenRecently(key)) {
           logg("重复链路，静默丢弃 " + key);
-          $done({});
+          $done(doneArg);
         } else {
           logg("捕获 " + host + " -> " + CONF.CDN_HOST);
           // 2026-12-24 实测：CloudFront 换域域名已死（无法连接），通知点开改走原链；
@@ -121,12 +132,12 @@ try {
             "原链已就绪" + (ref ? " ｜ 来源 " + String(ref).slice(0, 40) : "") + "\n换域链（备查）：\n" + directUrl,
             url
           );
-          $done({});
+          $done(doneArg);
         }
       }
     }
   }
 } catch (e) {
   logg("顶层异常 " + e);
-  $done({});
+  try { $done(doneArg); } catch (e2) { $done({}); }
 }
