@@ -86,6 +86,13 @@ function notify(title, subtitle, body, url) {
 
 /* ---------- 主流程 ---------- */
 try {
+  // 分片/密钥代抓：响应阶段带 Safari UA 重抓（QX 头改写实测不生效）
+  if (typeof $response !== "undefined" && $response && $request && /\.(ts|key)([?#]|$)/i.test($request.url || "")) {
+    $task.fetch({ url: $request.url, headers: { "User-Agent": CONF.UA } }).then(function (resp) {
+      logg("seg代抓", resp.statusCode, resp.bodyBytes ? resp.bodyBytes.byteLength : 0);
+      $done({ bodyBytes: resp.bodyBytes });
+    }, function (reason) { logg("seg代抓失败", reason); $done({}); });
+  } else {
   var req = (typeof $request !== "undefined" && $request) || {};
   var url = req.url || "";
   var headers = req.headers || {};
@@ -144,6 +151,7 @@ try {
         }
       }
     }
+  }
   }
 } catch (e) {
   logg("顶层异常 " + e);
