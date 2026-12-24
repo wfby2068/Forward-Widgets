@@ -89,12 +89,20 @@ try {
   var req = (typeof $request !== "undefined" && $request) || {};
   var url = req.url || "";
   var headers = req.headers || {};
-  // 改写 UA（大小写键都清掉再写标准键）
+  var resp = (typeof $response !== "undefined" && $response) || null;
   var outHeaders = {};
-  for (var hk in headers) {
-    if (headers.hasOwnProperty(hk) && hk.toLowerCase() !== "user-agent") outHeaders[hk] = headers[hk];
+  if (resp && resp.headers) {
+    // 响应阶段：列表 Content-Type 是 text/plain，Safari 不认，改成 HLS 类型
+    for (var rk in resp.headers) {
+      if (resp.headers.hasOwnProperty(rk) && rk.toLowerCase() !== "content-type") outHeaders[rk] = resp.headers[rk];
+    }
+    outHeaders["Content-Type"] = "application/vnd.apple.mpegurl";
+  } else {
+    for (var hk in headers) {
+      if (headers.hasOwnProperty(hk) && hk.toLowerCase() !== "user-agent") outHeaders[hk] = headers[hk];
+    }
+    outHeaders["User-Agent"] = CONF.UA;
   }
-  outHeaders["User-Agent"] = CONF.UA;
   var doneArg = { headers: outHeaders };
 
   if (!url || !M3U8_RE.test(url)) {

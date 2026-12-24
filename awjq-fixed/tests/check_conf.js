@@ -44,7 +44,7 @@ ok("发现 filter 规则 " + filters.length + " 条", filters.length >= 3);
 for (const r of rewrites) {
   const parts = r.text.split(/\s+/);
   const isUrlKw = (parts[1] || "") === "url";
-  const m = /^(script-request-header|script-response-body|script-echo-response|script-analyze-echo-response|request-header|response-header)$/.exec((isUrlKw ? parts[2] : parts[1]) || "");
+  const m = /^(script-request-header|script-response-header|script-response-body|script-echo-response|script-analyze-echo-response|request-header|response-header)$/.exec((isUrlKw ? parts[2] : parts[1]) || "");
   ok("第" + r.line + "行 动作合法(" + (parts[1] || "") + "/" + (parts[2] || "") + ")", !!m, r.text);
   if (m && m[1] !== "request-header" && m[1] !== "response-header") {
     const url = (isUrlKw ? parts[3] : parts[2]) || "";
@@ -55,7 +55,7 @@ for (const r of rewrites) {
   ok("第" + r.line + "行 正则可编译", !!re, parts[0]);
   if (re) {
     // 用样例 URL 验证正则会命中
-    const samples = /script-request-header/.test(r.text)
+    const samples = /script-(request|response)-header/.test(r.text)
       ? ["https://yd-coqr-10play.bustvg.cn/videos5/0123456789abcdef0123456789abcdef/0123456789abcdef0123456789abcdef.m3u8?t=1"]
       : /url response-header/.test(r.text)
       ? ["https://yd-coqr-10play.bustvg.cn/videos5/abc/abc.m3u8?t=1"]
