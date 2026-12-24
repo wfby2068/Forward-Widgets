@@ -43,7 +43,7 @@ const u1 = "https://p2.fhszxjoyg.cc/v1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbb
 run({ url: u1, headers: { "X-Playback-Session-Id": "sess-1", Referer: "https://app.example" } }, e1);
 ok("用例1 弹了通知", e1.notes.length === 1, "条数=" + e1.notes.length);
 const n1 = e1.notes[0] || {};
-ok("用例1 换域到 cloudfront", /d39jna88gmha0l\.cloudfront\.net/.test(n1.o && n1.o.url), "url=" + (n1.o && n1.o.url));
+ok("用例1 通知点开走原链", !/cloudfront\.net/.test(n1.o && n1.o.url) && /\.m3u8/.test(n1.o && n1.o.url), "url=" + (n1.o && n1.o.url));
 ok("用例1 路径与 query 完整保留", n1.o && n1.o.url.endsWith("/v1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.m3u8?t=1699999999&k=abc"));
 ok("用例1 通知正文带原链", /原链/.test(n1.b || ""));
 ok("用例1 通知正文带来源", /来源/.test(n1.b || ""));

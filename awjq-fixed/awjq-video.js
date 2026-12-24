@@ -113,11 +113,13 @@ try {
           $done({});
         } else {
           logg("捕获 " + host + " -> " + CONF.CDN_HOST);
+          // 2026-12-24 实测：CloudFront 换域域名已死（无法连接），通知点开改走原链；
+          // 换域链只留正文备查，CDN_HOST 换活域名后可改回 directUrl。
           notify(
             "m3u8 已捕获",
-            "点这条直接播",
-            "换域链已就绪" + (ref ? " ｜ 来源 " + String(ref).slice(0, 40) : "") + "\n原链：\n" + url,
-            directUrl
+            "点这条直接播（原链）",
+            "原链已就绪" + (ref ? " ｜ 来源 " + String(ref).slice(0, 40) : "") + "\n换域链（备查）：\n" + directUrl,
+            url
           );
           $done({});
         }
