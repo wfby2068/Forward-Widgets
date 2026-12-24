@@ -45,6 +45,17 @@
 
 ## 落地步骤
 
+### 方式一（推荐）：远程重写资源，不动主配置
+
+在 QX「重写 → 引用」里添加直链
+`https://raw.githubusercontent.com/wfby2068/Forward-Widgets/main/awjq-fixed/awjq-fixed-rewrite.conf`
+（tag 填 `awjq-fixed`，启用打开）。这是与 `awjq-fixed.conf` 等价的
+`rewrite_remote` 格式，filter 的三条 reject 已转成 rewrite reject，
+以后仓库更新 QX 会自动拉新版。添加后删掉旧的本地资源（如 xxoo），
+并确认 MitM 开关与证书信任已开。
+
+### 方式二：整份贴进主配置
+
 1. 脚本已托管在本仓库，`awjq-fixed.conf` 里两行已是直链，无需再替换：
    - `https://raw.githubusercontent.com/wfby2068/Forward-Widgets/main/awjq-fixed/awjqad-v3.js`
    - `https://raw.githubusercontent.com/wfby2068/Forward-Widgets/main/awjq-fixed/awjq-video.js`
