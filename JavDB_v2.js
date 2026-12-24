@@ -4,9 +4,9 @@ var WidgetMetadata = {
   description: "获取 JavDB 最新/热门影片推荐、片商榜与番号检索；分类/演员/片商 chip 直达真实片单；详情页自动解析正片流（站内仅有预告）",
   author: "婉儿 (Waner)",
   site: "https://javdb.com",
-  version: "2.2.0",
+  version: "2.3.0",
   requiredVersion: "0.0.2",
-  detailCacheDuration: 300,
+  detailCacheDuration: 60,
   modules: [
     {
       title: "今日新种",
@@ -42,7 +42,7 @@ var WidgetMetadata = {
     },
     {
       title: "无码专区",
-      description: "無碼标签检索（原 /uncensored 专页已改为需登入，此处走公开标签检索）",
+      description: "無碼标签检索，需登录时显示备用无码流出分类",
       requiresWebView: false,
       functionName: "loadPage",
       cacheDuration: 1800,
@@ -209,9 +209,9 @@ const JAVDB_HEADERS = {
   "Referer": "https://javdb.com/"
 };
 
-// 站内只有预告流，正片流由后台按番号解析（MissAV 源）；未命中时明确标注为预告。
-const RESOLVE_API = "https://antigravity.6106730.xyz/api/getav_meta";
-const MISSAV_REFERER = "https://missav.fans/";
+// 只读播放器的公开数据，不执行第三方脚本。标题页必须与请求的番号匹配。
+const SOURCE_ORIGINS = ["https://missav.mrst.one", "https://missav.fans"];
+const HLS_URL = /^https:\/\/(?:[a-z0-9-]+\.)*(?:mrstcdn\.store|surrit\.com)\/[a-z0-9-]+\/(?:[\w./-]+)\.m3u8(?:\?[^\s"'<>]*)?$/i;
 
 function normalizeCodeCandidates(code) {
   const raw = String(code || "").trim().toLowerCase().replace(/\s+/g, "");
@@ -225,22 +225,97 @@ function normalizeCodeCandidates(code) {
   return out.filter((v, i) => out.indexOf(v) === i);
 }
 
+function parseSourcePage(html, code) {
+  const $ = Widget.html.load(html);
+  const canonical = $('link[rel="canonical"]').attr('href') || $('meta[property="og:url"]').attr('content') || '';
+  const m = canonical.match(/^(https:\/\/missav\.(?:mrst\.one|fans))\/(?:[a-z-]+\/)?([a-z0-9_-]+)\/?(?:\?.*)?$/i);
+  if (!m || m[2].toLowerCase() !== code.toLowerCase()) return null;
+  let master = '';
+  $('script').each((_, el) => {
+    const js = $(el).html() || '';
+    if (!/surrit/i.test(js)) return;
+    const strings = [js];
+    const packed = /\}\s*\(\s*'((?:\\.|[^'\\])*)'\s*,\s*(\d+)\s*,\s*\d+\s*,\s*'([^']*)'\.split\('\|'\)/g;
+    let p;
+    while ((p = packed.exec(js))) {
+      if (+p[2] < 2 || +p[2] > 36) continue;
+      const words = p[3].split('|');
+      strings.push(p[1].replace(/\\'/g, "'").replace(/\b[0-9a-z]+\b/g, key => {
+        const n = parseInt(key, +p[2]);
+        return n >= 0 && n < words.length && n.toString(+p[2]) === key && words[n] ? words[n] : key;
+      }));
+    }
+    for (const s of strings) {
+      const found = s.replace(/\\\//g,'/').match(/\bsource\s*=\s*['"](https:\/\/[^'"\s]+\.m3u8(?:\?[^'"\s]+)?)['"]/i);
+      if (found && HLS_URL.test(found[1])) { master = found[1]; return false; }
+    }
+  });
+  return master ? {master, cover:$('meta[property="og:image"]').attr('content') || '', page:canonical, headers:{Referer:canonical,Origin:m[1],'User-Agent':JAVDB_HEADERS['User-Agent']}} : null;
+}
+
+function getHlsChild(base, part) {
+  const raw = String(part || '').trim();
+  if (/^https:\/\//i.test(raw)) return raw;
+  if (raw.startsWith('//')) return 'https:' + raw;
+  const host = base.match(/^https:\/\/[^/]+/i);
+  if (!host || !raw || raw.includes(':')) return '';
+  const dir = raw.startsWith('/') ? [] : base.slice(host[0].length).split('?')[0].split('/').filter(Boolean).slice(0,-1);
+  for (const piece of raw.split('/')) {
+    if (piece === '..') dir.pop();
+    else if (piece && piece !== '.') dir.push(piece);
+  }
+  return host[0] + '/' + dir.join('/');
+}
+
+function mediaSeconds(text) {
+  if (!/^#EXTM3U/.test(text) || !/^#EXT-X-ENDLIST/m.test(text) || !/^[^#\s]/m.test(text)) return 0;
+  let sum = 0, match;
+  const duration = /^#EXTINF:([0-9.]+),/gm;
+  while ((match = duration.exec(text))) sum += Number(match[1]);
+  return sum;
+}
+
+async function readSource(url, headers) {
+  try {
+    const r = await Widget.http.get(url,{headers,allow_redirects:true,timeout:6500});
+    if (!r || Number(r.statusCode || r.status || 200) !== 200 || typeof r.data !== 'string') return '';
+    return r.data.trim();
+  } catch (_) { return ''; }
+}
+
 async function resolveFullStream(code) {
-  const candidates = normalizeCodeCandidates(code);
-  for (let i = 0; i < candidates.length; i++) {
-    for (let t = 0; t < 2; t++) {
-      try {
-        const resp = await Widget.http.get(`${RESOLVE_API}?code=${encodeURIComponent(candidates[i])}`, {
-          headers: { "User-Agent": JAVDB_HEADERS["User-Agent"], "Accept": "application/json" }
-        });
-        const d = resp && resp.data
-          ? (typeof resp.data === "string" ? JSON.parse(resp.data) : resp.data)
-          : null;
-        if (d && d.videoUrl) return { url: d.videoUrl, code: candidates[i], title: d.title || "" };
-      } catch (e) {
-        // 换候选择码/重试
+  const candidates = normalizeCodeCandidates(code).filter(c => /^[a-z0-9_-]{3,64}$/.test(c));
+  for (const candidate of candidates) {
+    for (const origin of SOURCE_ORIGINS) {
+      const html = await readSource(`${origin}/cn/${candidate}`,{'User-Agent':JAVDB_HEADERS['User-Agent'],Referer:origin+'/'});
+      if (!html) continue;
+      const source = parseSourcePage(html,candidate);
+      if (!source) break;
+      const master = await readSource(source.master,source.headers);
+      if (!master.startsWith('#EXTM3U')) continue;
+      const variants = [];
+      const lines = master.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+      let height = null;
+      for (const line of lines) {
+        if (line.startsWith('#EXT-X-STREAM-INF:')) {
+          const size = line.match(/RESOLUTION=\d+x(\d+)/i);
+          height = size ? Number(size[1]) : 0;
+        } else if (height !== null && !line.startsWith('#')) {
+          const url = getHlsChild(source.master,line);
+          if (HLS_URL.test(url) && !variants.some(v=>v.url===url)) variants.push({url,height});
+          height = null;
+        }
       }
-      await new Promise(r => setTimeout(r, 400));
+      if (!variants.length && mediaSeconds(master)>300) variants.push({url:source.master,height:0});
+      const order = h => h===720 ? 0 : h===480 ? 1 : h>=1080 ? 2 : 3;
+      variants.sort((a,b)=>order(a.height)-order(b.height));
+      const tested = await Promise.all(variants.slice(0,5).map(async v => {
+        const body = v.url===source.master ? master : await readSource(v.url,source.headers);
+        const seconds = mediaSeconds(body);
+        return seconds>300 ? {url:v.url,height:v.height,seconds} : null;
+      }));
+      const available = tested.filter(Boolean);
+      if (available.length) return {code:candidate,url:available[0].url,headers:source.headers,page:source.page,cover:source.cover,available};
     }
   }
   return null;
@@ -277,7 +352,7 @@ function resolveChipTarget(params) {
       return { url: `${JAVDB_BASE_URL}/search?q=${encodeURIComponent(name)}&f=all`, label: name };
     }
     if (kind === "maker" || kind === "studio" || kind === "series" || kind === "director") {
-      const seg = kind === "studio" ? "makers" : (kind + "s");
+      const seg = kind === "studio" ? "makers" : kind === "series" ? "series" : (kind + "s");
       const id = name;
       const label = (val.split("|")[1] || id).trim();
       return { url: `${JAVDB_BASE_URL}/${seg}/${id}`, label: label };
@@ -291,21 +366,53 @@ function resolveChipTarget(params) {
   return null;
 }
 
+// JavDB 要求登录时，明确使用另一个公开索引；不拿最新列表冒充搜索结果。
+async function alternateIndex(url) {
+  const match = url.match(/^https:\/\/javdb\.com\/search\?q=([^&]+)&f=(tag|all)(?:&page=(\d+))?$/);
+  if (!match) return [];
+  let word;
+  try { word = decodeURIComponent(match[1]).trim(); } catch (_) { return []; }
+  if (!word || word === '.' || word === '..') return [];
+  const section = match[2] === 'tag' && /^(無碼|无码)$/.test(word) ? 'uncensored-leak' :
+    match[2] === 'tag' && word === '中文字幕' ? 'chinese-subtitle' : '';
+  const path = section || 'search/'+encodeURIComponent(word);
+  const html = await readSource(SOURCE_ORIGINS[0]+'/cn/'+path+(match[3] ? '?page='+match[3] : ''),
+    {'User-Agent':JAVDB_HEADERS['User-Agent'],Referer:SOURCE_ORIGINS[0]+'/'});
+  if (!html) return [];
+  const $ = Widget.html.load(html), out = [];
+  const heading = $('h1').first().text().trim().toLowerCase();
+  if (!section && !heading.includes(word.toLowerCase())) return [];
+  if (section && !heading.includes(section==='uncensored-leak'?'无码':'中文字幕')) return [];
+  $('a[alt][href]').each((_,el)=>{
+    const href = $(el).attr('href') || '';
+    const id = href.match(/^https:\/\/missav\.mrst\.one\/cn\/([a-z0-9_-]{3,64})$/i);
+    const img = $(el).find('img[data-src]').first();
+    if (!id || !img.length || out.some(item=>item.link===href)) return;
+    const slug = id[1], cover = img.attr('data-src');
+    if (section && !slug.endsWith('-'+section)) return;
+    if (/^[a-z]{2,12}-\d+$/i.test(word) && slug.split(/-chinese-subtitle|-uncensored-leak/)[0]!==word.toLowerCase()) return;
+    out.push({id:href,type:'url',link:href,title:slug.toUpperCase()+' '+(img.attr('alt')||''),
+      imgSrc:cover,posterPath:cover,coverUrl:cover,backdropPath:cover,mediaType:'movie',
+      description:'公开备用索引 · '+slug.toUpperCase(),extra:{code:slug.toUpperCase()}});
+  });
+  return out;
+}
+
+async function alternateDetail(url, slug) {
+  const stream = await resolveFullStream(slug);
+  return {id:url,link:url,title:slug.toUpperCase(),type:'detail',mediaType:'movie',playerType:'app',
+    imgSrc:stream && stream.cover,posterPath:stream && stream.cover,coverUrl:stream && stream.cover,
+    videoUrl:stream ? stream.url : '',customHeaders:stream ? stream.headers : {},extra:{code:slug.toUpperCase()},
+    description:stream ? '正片直连' : '暂无已验证正片'};
+}
+
 async function fetchJavList(url) {
   try {
-    const response = await Widget.http.get(url, {
-      headers: JAVDB_HEADERS,
-      allow_redirects: true
-    });
-    if (!response || !response.data) {
-      console.warn(`${JAVDB_LOG_PREFIX} 空响应 ${url}`);
-      return [];
-    }
-    return parseJavDBList(response.data);
-  } catch (error) {
-    console.error(`${JAVDB_LOG_PREFIX} 获取列表失败: ${error.message}`);
-    return [];
-  }
+    const response = await Widget.http.get(url, {headers:JAVDB_HEADERS,allow_redirects:true,timeout:6500});
+    const rows = response && response.data ? parseJavDBList(response.data) : [];
+    if (rows.length) return rows;
+  } catch (_) {}
+  return alternateIndex(url);
 }
 
 async function loadPage(params = {}) {
@@ -365,16 +472,7 @@ async function searchGlobal(params = {}) {
   if (!keyword) return [];
 
   const url = `${JAVDB_BASE_URL}/search?q=${encodeURIComponent(keyword)}&f=all&page=${page}`;
-  try {
-    const response = await Widget.http.get(url, {
-      headers: JAVDB_HEADERS,
-      allow_redirects: true
-    });
-    if (!response || !response.data) return [];
-    return parseJavDBList(response.data);
-  } catch (e) {
-    return [];
-  }
+  return fetchJavList(url);
 }
 
 function parseJavDBList(html) {
@@ -515,30 +613,6 @@ function buildJavBackdrops(titleOrCode) {
   return urls;
 }
 
-function buildJavTrailers(titleOrCode) {
-  const parts = parseJavCode(titleOrCode);
-  if (!parts) return [];
-  const first = parts.code[0];
-  const folder = parts.code.slice(0, 3);
-  const videoUrl = `https://media.javtrailers.com/hlsvideo/freepv/${first}/${folder}/${parts.code}/playlist.m3u8`;
-
-  let coverUrl = `https://pics.dmm.co.jp/digital/video/${parts.code}/${parts.code}pl.jpg`;
-  if (JAV_MGSTAGE_PREFIXES.has(parts.prefix)) {
-    coverUrl = `https://image.mgstage.com/images/prestige/${parts.prefixLower}/${parts.number3}/pb_e_${parts.prefixLower}-${parts.number3}.jpg`;
-  }
-
-  return [{
-    id: `trailer-${parts.dvdId}`,
-    title: `预告片 (${parts.dvdId})`,
-    url: videoUrl,
-    videoUrl: videoUrl,
-    coverUrl: coverUrl,
-    posterPath: coverUrl,
-    mediaType: "movie",
-    playerType: "app"
-  }];
-}
-
 async function resolveActressAvatar(name) {
   if (!isValidActressName(name)) return "";
   
@@ -558,7 +632,7 @@ async function resolveActressAvatar(name) {
 
   // 2. 备选尝试从 MissAV 获取
   try {
-    const searchUrl = `https://missav.fans/cn/actresses/${encodeURIComponent(name)}`;
+    const searchUrl = `${SOURCE_ORIGINS[0]}/cn/actresses/${encodeURIComponent(name)}`;
     const res = await Widget.http.get(searchUrl, {
       headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)" }
     });
@@ -680,7 +754,10 @@ function buildGenreItems(tagsList) {
 
 
 async function loadDetail(link) {
-  const url = typeof link === "object" && link ? (link.link || link.id || link.url) : String(link || "");
+  const raw = typeof link === "object" && link ? (link.link || link.url || link.id) : link;
+  const url = String(raw || "").replace(/^\d+\|/, "");
+  const alternate = url.match(/^https:\/\/missav\.mrst\.one\/cn\/([a-z0-9_-]{3,64})$/i);
+  if (alternate) return alternateDetail(url,alternate[1]);
   try {
     const response = await Widget.http.get(url, {
       headers: JAVDB_HEADERS,
@@ -748,7 +825,13 @@ async function loadDetail(link) {
       }
     });
 
-    if (!code) code = extractCode(title);
+    if (!code) code = (link && link.extra && link.extra.code) || extractCode(title);
+    // 与视频解析并行预取头像，播放不等附属请求。
+    const actorsReady = actors.map(a => ({id:`actress:${encodeURIComponent(a.name)}`,title:a.name,role:"主演",avatar:a.avatar || ""}));
+    actorsReady.slice(0,2).forEach(person => {
+      if (!person.avatar) resolveActressAvatar(person.title).then(img=>{ if (img) person.avatar=img; }).catch(()=>{});
+    });
+    const streamTask = code ? resolveFullStream(code).catch(() => null) : null;
 
     // 提取网页原生剧照
     const siteBackdrops = [];
@@ -764,34 +847,16 @@ async function loadDetail(link) {
     const dvdId = parseJavCode(code || title);
     const apiBackdrops = dvdId ? buildJavBackdrops(dvdId.dvdId) : [];
     const backdropPaths = [...siteBackdrops, ...apiBackdrops];
-    const trailers = dvdId ? buildJavTrailers(dvdId.dvdId) : undefined;
-    // JavDB 站内播放的是「预告」；这里按番号去后台解析真实正片流，命中才作为播放地址
-    const resolvedFull = code ? await resolveFullStream(code) : null;
-    const previewSource = previewVideo || (trailers && trailers[0] ? trailers[0].videoUrl : "");
-    const playUrl = resolvedFull ? resolvedFull.url : previewSource;
+    const resolvedFull = await streamTask;
+    const playUrl = resolvedFull ? resolvedFull.url : "";
     const trailerList = [];
     if (previewVideo) {
       trailerList.push({ id: "site-preview", title: "站内预告", url: previewVideo, videoUrl: previewVideo, mediaType: "trailer", playerType: "app" });
     }
-    (trailers || []).forEach(t => trailerList.push(t));
-    const peoples = await buildPeoplesWithAvatars(actors, dvdId ? dvdId.dvdId : "");
+    const peoples = resolvedFull || actorsReady.length ? actorsReady
+      : await buildPeoplesWithAvatars(actors, dvdId ? dvdId.dvdId : "");
     const genreItems = buildGenreItems(tags);
     staff.forEach(x => { if (!genreItems.find(g => g.id === x.id)) genreItems.push(x); });
-
-    if (!playUrl && code) {
-      // 正片流与站内预告都拿不到：直接转源站打开，避免把死链当播放地址
-      return {
-        id: url,
-        type: "url",
-        title: title,
-        link: `${MISSAV_REFERER}cn/${String(code).toLowerCase()}`,
-        videoUrl: "",
-        mediaType: "movie",
-        playerType: "app",
-        posterPath: poster,
-        description: `番号: ${code} · 正片流未命中，已转源站打开`
-      };
-    }
 
     return {
       id: url,
@@ -801,22 +866,22 @@ async function loadDetail(link) {
       coverUrl: poster,
       posterPath: poster,
       backdropPath: poster,
-      mediaType: resolvedFull ? "movie" : "trailer",
+      mediaType: "movie",
       link: url,
       videoUrl: playUrl,
       releaseDate: durationFormatted,
       durationText: durationFormatted,
       playerType: "app",
       description: code
-        ? `番号: ${code}${resolvedFull ? " · 正片已解析（后台）" : (previewSource ? " · 站内预告（正片流未命中）" : "")}`
+        ? `番号: ${code}${resolvedFull ? " · 正片直连" : " · 暂无已验证正片"}`
         : title,
       actors: actors.length > 0 ? actors : undefined,
       peoples: peoples.length > 0 ? peoples : undefined,
       genreItems: genreItems.length > 0 ? genreItems : undefined,
       backdropPaths: backdropPaths.length > 0 ? backdropPaths : undefined,
       trailers: trailerList.length > 0 ? trailerList : undefined,
-      customHeaders: {
-        "Referer": resolvedFull ? MISSAV_REFERER : "https://javdb.com/",
+      customHeaders: resolvedFull ? resolvedFull.headers : {
+        "Referer": "https://javdb.com/",
         "User-Agent": JAVDB_HEADERS["User-Agent"]
       },
       extra: { code: code }
@@ -843,14 +908,14 @@ async function loadResource(params) {
   if (!code) return [];
   const resolved = await resolveFullStream(code);
   if (!resolved) return [];
-  return [{
-    id: resolved.code,
+  return resolved.available.map(v => ({
+    id: `${resolved.code}-${v.height}`,
     type: "url",
-    title: `正片直连（${String(resolved.code).toUpperCase()}）`,
-    videoUrl: resolved.url,
+    title: `正片直连 ${v.height ? v.height+"P" : "原画"}（${resolved.code.toUpperCase()}）`,
+    videoUrl: v.url,
     mediaType: "movie",
     playerType: "app",
-    link: `${MISSAV_REFERER}cn/${resolved.code}`,
-    customHeaders: { "Referer": MISSAV_REFERER, "User-Agent": JAVDB_HEADERS["User-Agent"] }
-  }];
+    link: resolved.page,
+    customHeaders: resolved.headers
+  }));
 }
