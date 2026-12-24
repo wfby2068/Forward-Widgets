@@ -44,9 +44,9 @@ ok("发现 filter 规则 " + filters.length + " 条", filters.length >= 3);
 for (const r of rewrites) {
   const parts = r.text.split(/\s+/);
   const isUrlKw = (parts[1] || "") === "url";
-  const m = /^(script-request-header|script-response-body|script-echo-response|script-analyze-echo-response)$/.exec((isUrlKw ? parts[2] : parts[1]) || "");
+  const m = /^(script-request-header|script-response-body|script-echo-response|script-analyze-echo-response|request-header)$/.exec((isUrlKw ? parts[2] : parts[1]) || "");
   ok("第" + r.line + "行 动作合法(" + (parts[1] || "") + "/" + (parts[2] || "") + ")", !!m, r.text);
-  if (m) {
+  if (m && m[1] !== "request-header") {
     const url = (isUrlKw ? parts[3] : parts[2]) || "";
     ok("第" + r.line + "行 脚本 URL 形式正确", /^https?:\/\/\S+\.js$|SCRIPT_BASE/.test(url), url);
   }
@@ -55,10 +55,10 @@ for (const r of rewrites) {
   ok("第" + r.line + "行 正则可编译", !!re, parts[0]);
   if (re) {
     // 用样例 URL 验证正则会命中
-    const isM3u8 = /m3u8/.test(parts[0]);
-    const samples = isM3u8
-      ? ["https://yd-coqr-10play.bustvg.cn/videos5/0123456789abcdef0123456789abcdef/0123456789abcdef0123456789abcdef.m3u8?t=1",
-         "https://tp1.xafakw.cn/videos5/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0.ts?t=1",
+    const samples = /script-request-header/.test(r.text)
+      ? ["https://yd-coqr-10play.bustvg.cn/videos5/0123456789abcdef0123456789abcdef/0123456789abcdef0123456789abcdef.m3u8?t=1"]
+      : /url request-header/.test(r.text)
+      ? ["https://tp1.xafakw.cn/videos5/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0.ts?t=1",
          "https://tp1.xafakw.cn/videos5/abc/crypt.key?t=1"]
       : ["https://p2.fhszxjoyg.cc/api.php/api/index", "https://p2.fhszxjoyg.cc/api.php/api/user/info"];
     const hit = samples.every((u) => re.test(u));
