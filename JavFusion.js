@@ -1,9 +1,9 @@
 var WidgetMetadata = {
   id: "jav_fusion",
-  title: "JavDB × 123AV",
+  title: "JavDB × 123AV · 1.0.2",
   author: "婉儿 (Waner)",
   description: "双库搜索 · 按番号合并 · JavDB 评分与榜单 · 123AV 分类 · 共用 MissAV 播放源",
-  version: "1.0.1",
+  version: "1.0.2",
   requiredVersion: "0.0.2",
   site: "https://javdb.com",
   detailCacheDuration: 180,
@@ -524,7 +524,7 @@ var WidgetMetadata = {
       ]
     },
     {
-      title: "搜索影片", description: "按番号、演员或关键词查找", functionName: "searchVideos",
+      id: "searchVideos", title: "搜索影片", description: "按番号、演员或关键词查找", functionName: "searchVideos",
       requiresWebView: false, cacheDuration: 0,
       params: [
         {name:"keyword", title:"关键词", type:"input", description:"输入番号或演员名", value:""},
@@ -551,16 +551,13 @@ var WidgetMetadata = {
   ],
   search: {
     title: "双库搜索",
-    cacheDuration: 0,
-    requiresWebView: false,
-    functionName: "searchGlobal",
+    functionName: "searchVideos",
     params: [
       {
         name: "keyword",
         title: "关键词",
         type: "input",
-        description: "番号或演员关键词",
-        value: ""
+        description: "番号或演员关键词"
       },
       {
         name: "page",
@@ -650,7 +647,6 @@ function parseVideoList(html, mode) {
       posterPath: img,
       link: rec.link,
       description: rec.code.toUpperCase(),
-      releaseDate: rec.duration || "",
       durationText: rec.duration || "",
       mediaType: "movie",
       extra: { code: rec.code.toUpperCase(), slug: rec.tail }
@@ -680,9 +676,11 @@ async function catalogList(params={}) {
 function pickKeyword(params) {
   if (params == null) return "";
   if (typeof params === "string" || typeof params === "number") return String(params).trim();
-  const keys = ["keyword", "q", "search", "text", "query", "wd", "key"];
+  const keys = ["keyword", "query", "searchText", "searchKeyword", "q", "search", "text", "wd", "key", "code", "title", "value"];
   for (const k of keys) {
-    if (params[k]) return String(params[k]).trim();
+    let val=params[k];
+    if (val && typeof val==='object') val=val.value;
+    if (typeof val==='string' && val.trim()) return val.trim();
   }
   return "";
 }
@@ -751,9 +749,9 @@ function mediaSeconds(text) {
   return sum;
 }
 
-async function readSource(url, headers) {
+async function readSource(url, headers, timeout=6500) {
   try {
-    const r = await Widget.http.get(url,{headers,allow_redirects:true,timeout:6500});
+    const r = await Widget.http.get(url,{headers,allow_redirects:true,timeout});
     if (!r || Number(r.statusCode || r.status || 200) !== 200 || typeof r.data !== 'string') return '';
     return r.data.trim();
   } catch (_) { return ''; }
@@ -1244,7 +1242,7 @@ function indexResults(rows) {
 }
 async function exactDetailCard(key) {
   const slug=key.toLowerCase();
-  const html=await readSource(BASE_URL+'/cn/'+slug,HEADERS);
+  const html=await readSource(BASE_URL+'/cn/'+slug,HEADERS,3200);
   if (!html) return null;
   const src=parseSourcePage(html,slug);
   if (!src || !src.cover || !src.page) return null;
@@ -1294,12 +1292,17 @@ async function combinedSearch(params) {
   const key=codeKey(q),exact=/^(?:[A-Z]{2,12}|FC2-PPV)-\d{2,8}$/.test(key)?key:'';
   if (exact && page>1) return [];
   if (exact && recentByCode.has(exact)) return [recentByCode.get(exact)];
+  // An exact code has its own canonical detail page; never wait for /search first.
+  if (exact) {
+    const direct=await exactFallback(exact);
+    if (direct.length) return direct;
+  }
   const [db,feed]=await Promise.all([
     fetchJavList(JAVDB_BASE_URL+'/search?q='+encodeURIComponent(exact||q)+'&f=all&page='+page),
     catalogSearch({keyword:exact||q,page}).catch(()=>[])
   ]);
   const hits=mergeCatalogs(db,feed,exact);
-  return exact && !hits.length ? exactFallback(exact) : hits;
+  return hits;
 }
 async function browse(p,fn) {
   const v=p.genreId||p.tagId||p.peopleId||p.actressId||p.makerId||p.seriesId||p.directorId||p.id||p.link||p.keyword||'';
@@ -1327,7 +1330,11 @@ async function searchGlobal(p={}) {
   if (!p) return [];
   return browse(typeof p==='string'?{keyword:p}:p,combinedSearch);
 }
-async function searchVideos(p={}) { return searchGlobal(p); }
+async function searchVideos(p={}, page) {
+  const input=typeof p==='string' ? {keyword:p,page:page || 1} : p;
+  return searchGlobal(input);
+}
+async function search(p={},page) { return searchVideos(p,page); }
 
 function dbInfo(html) {
   const $=Widget.html.load(html);
