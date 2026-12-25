@@ -3,7 +3,7 @@ var WidgetMetadata = {
   title: "JavDB × 123AV",
   author: "婉儿 (Waner)",
   description: "双库搜索 · 按番号合并 · JavDB 评分与榜单 · 123AV 分类 · 共用 MissAV 播放源",
-  version: "1.0.0",
+  version: "1.0.1",
   requiredVersion: "0.0.2",
   site: "https://javdb.com",
   detailCacheDuration: 180,
@@ -524,6 +524,14 @@ var WidgetMetadata = {
       ]
     },
     {
+      title: "搜索影片", description: "按番号、演员或关键词查找", functionName: "searchVideos",
+      requiresWebView: false, cacheDuration: 0,
+      params: [
+        {name:"keyword", title:"关键词", type:"input", description:"输入番号或演员名", value:""},
+        {name:"page", title:"页码", type:"page", value:"1"}
+      ]
+    },
+    {
       id: "loadResource",
       title: "正片直连",
       description: "输入番号（如 MIUM-1485），返回可直连播放的正片流",
@@ -543,6 +551,8 @@ var WidgetMetadata = {
   ],
   search: {
     title: "双库搜索",
+    cacheDuration: 0,
+    requiresWebView: false,
     functionName: "searchGlobal",
     params: [
       {
@@ -1218,8 +1228,41 @@ function scoreText(text) {
   const m=String(text || '').match(/(\d(?:\.\d+)?)\s*分/);
   return m ? 'JavDB '+m[1]+'分' : '';
 }
+// Index only actual list rows. Forward may run search in a fresh JS context.
+const recentByCode = new Map();
+function indexResults(rows) {
+  for (const row of rows) {
+    const key=codeKey(row.extra?.code);
+    if (!key || !row.link || !row.posterPath) continue;
+    const old=recentByCode.get(key);
+    if (old && old.extra?.score && !row.extra?.score) continue;
+    recentByCode.delete(key);
+    recentByCode.set(key,{...row,extra:{...row.extra}});
+    if (recentByCode.size>480) recentByCode.delete(recentByCode.keys().next().value);
+  }
+  return rows;
+}
+async function exactDetailCard(key) {
+  const slug=key.toLowerCase();
+  const html=await readSource(BASE_URL+'/cn/'+slug,HEADERS);
+  if (!html) return null;
+  const src=parseSourcePage(html,slug);
+  if (!src || !src.cover || !src.page) return null;
+  const $=Widget.html.load(html);
+  const title=$('h1').first().text().trim() || $('meta[property="og:title"]').attr('content') || key;
+  return {id:src.page,type:'url',link:src.page,title,mediaType:'movie',imgSrc:src.cover,
+    coverUrl:src.cover,backdropPath:src.cover,posterPath:src.cover,description:key,extra:{code:key,slug}};
+}
+async function exactFallback(key) {
+  const direct=await exactDetailCard(key).catch(()=>null);
+  if (direct) return [direct];
+  // A JavDB ranking can be public even when /search responds with a login page.
+  const rows=await databaseRankings({period:'daily',page:1});
+  return rows.filter(x=>codeKey(x.extra?.code)===key).slice(0,1);
+}
 function codeKey(raw) {
-  const code=String(raw || '').trim().toUpperCase();
+  const code=String(raw || '').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'')
+    .replace(/[\u2010-\u2015\u2212]/g,'-').replace(/\s*-\s*/g,'-').trim().toUpperCase();
   if (/^FC2[-_ ]?(?:PPV[-_ ]?)?\d{4,}$/.test(code)) return 'FC2-PPV-'+code.match(/\d+$/)[0];
   return code.replace(/^([A-Z]{2,12})[ _]?(\d{2,7})$/,'$1-$2');
 }
@@ -1249,11 +1292,14 @@ async function combinedSearch(params) {
   if (!q || /^\.{1,2}$/.test(q)) return [];
   const page=Math.max(1,parseInt(params.page,10)||1);
   const key=codeKey(q),exact=/^(?:[A-Z]{2,12}|FC2-PPV)-\d{2,8}$/.test(key)?key:'';
+  if (exact && page>1) return [];
+  if (exact && recentByCode.has(exact)) return [recentByCode.get(exact)];
   const [db,feed]=await Promise.all([
     fetchJavList(JAVDB_BASE_URL+'/search?q='+encodeURIComponent(exact||q)+'&f=all&page='+page),
     catalogSearch({keyword:exact||q,page}).catch(()=>[])
   ]);
-  return mergeCatalogs(db,feed,exact);
+  const hits=mergeCatalogs(db,feed,exact);
+  return exact && !hits.length ? exactFallback(exact) : hits;
 }
 async function browse(p,fn) {
   const v=p.genreId||p.tagId||p.peopleId||p.actressId||p.makerId||p.seriesId||p.directorId||p.id||p.link||p.keyword||'';
@@ -1273,11 +1319,15 @@ async function browse(p,fn) {
   if (fn===databasePage && p.url && !/^https:\/\/javdb\.com\//.test(p.url)) return [];
   return fn(p);
 }
-async function loadList(p={}) { return browse(p,catalogList); }
-async function loadPage(p={}) { return browse(p,databasePage); }
-async function loadRankings(p={}) { return browse(p,databaseRankings); }
-async function loadMaker(p={}) { return browse(p,databaseMaker); }
-async function searchGlobal(p={}) { return browse(typeof p==='string'?{keyword:p}:p,combinedSearch); }
+async function loadList(p={}) { return indexResults(await browse(p,catalogList)); }
+async function loadPage(p={}) { return indexResults(await browse(p,databasePage)); }
+async function loadRankings(p={}) { return indexResults(await browse(p,databaseRankings)); }
+async function loadMaker(p={}) { return indexResults(await browse(p,databaseMaker)); }
+async function searchGlobal(p={}) {
+  if (!p) return [];
+  return browse(typeof p==='string'?{keyword:p}:p,combinedSearch);
+}
+async function searchVideos(p={}) { return searchGlobal(p); }
 
 function dbInfo(html) {
   const $=Widget.html.load(html);
