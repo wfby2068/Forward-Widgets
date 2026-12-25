@@ -2,10 +2,10 @@ var WidgetMetadata = {
   id: "123av_v2",
   title: "123AV",
   author: "婉儿 (Waner)",
-  description: "123AV / MissAV 镜像原画直连播放组件 v2 (标准规范版)",
-  version: "2.0.0",
+  description: "123AV / MissAV 镜像原画直连播放组件 v2.1 多清晰度直连",
+  version: "2.1.0",
   requiredVersion: "0.0.2",
-  site: "https://missav.ws",
+  site: "https://missav.mrst.one",
   detailCacheDuration: 180,
   modules: [
     {
@@ -151,7 +151,7 @@ var WidgetMetadata = {
   }
 };
 
-const BASE_URL = "https://missav.ws";
+const BASE_URL = "https://missav.mrst.one";
 const HEADERS = {
   "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
   "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -170,12 +170,6 @@ function videoTail(href) {
   return (parts.pop() || "").toLowerCase();
 }
 
-function isVideoTail(tail) {
-  if (!tail) return false;
-  if (/^(new|release|fc2|search|genres|actresses|makers|vip|chinese-subtitle|uncensored-leak|today-hot|weekly-hot|monthly-hot)$/i.test(tail)) return false;
-  return /(?:fc2[-_]?ppv[-_]?\d+|[a-z]{2,12}-\d{2,6}|heyzo[-_]?\d{3,5}|\d{6}[-_]\d{2,4})/i.test(tail);
-}
-
 function baseCode(tail) {
   return String(tail || "")
     .replace(/-uncensored-leak$/i, "")
@@ -185,13 +179,7 @@ function baseCode(tail) {
 }
 
 function parseVideoList(html, mode) {
-  if (!html || html.includes("Just a moment") || html.includes("cf-browser-verification")) {
-    return [{ id: "err_cf", type: "url", title: "被 Cloudflare 攔截，請稍後重試" }];
-  }
-  if (html.includes("找不到頁面")) {
-    return [{ id: "empty", type: "url", title: "分類不存在" }];
-  }
-
+  if (!html) return [];
   const $ = Widget.html.load(html);
   const map = new Map();
 
@@ -199,16 +187,16 @@ function parseVideoList(html, mode) {
     const $a = $(el);
     const href = $a.attr("href") || "";
     const tail = videoTail(href);
-    if (!isVideoTail(tail)) return;
+    if (!absUrl(href).startsWith(BASE_URL+'/cn/') || !/^[a-z0-9_-]{3,80}$/i.test(tail) || !/\d/.test(tail) || absUrl(href)!==BASE_URL+'/cn/'+tail) return;
 
     const isLeak = /uncensored-leak/i.test(tail);
     const isSub = /chinese-subtitle/i.test(tail);
-    if (mode !== "leak" && mode !== "all" && isLeak) return;
-    if (mode !== "subtitle" && mode !== "all" && isSub) return;
+    if (mode === "leak" && !isLeak) return;
+    if (mode === "subtitle" && !isSub) return;
 
     const full = absUrl(href);
     const code = baseCode(tail);
-    const key = (mode === "leak" || mode === "subtitle") ? tail : code;
+    const key = tail;
     let rec = map.get(key);
     if (!rec) {
       rec = { link: full, code: code, tail: tail, title: "", duration: "", img: "" };
@@ -229,11 +217,13 @@ function parseVideoList(html, mode) {
 
   const results = [];
   for (const rec of map.values()) {
-    const img = rec.img || ("https://fourhoi.com/" + rec.tail + "/cover.jpg");
+    if (!rec.img) continue;
+    const img = rec.img;
     results.push({
       id: rec.link,
       type: "url",
       title: rec.title || rec.code.toUpperCase(),
+      imgSrc: img,
       backdropPath: img,
       coverUrl: img,
       posterPath: img,
@@ -242,28 +232,28 @@ function parseVideoList(html, mode) {
       releaseDate: rec.duration || "",
       durationText: rec.duration || "",
       mediaType: "movie",
-      extra: { code: rec.code.toUpperCase() }
+      extra: { code: rec.code.toUpperCase(), slug: rec.tail }
     });
   }
-  return results.length ? results : [{ id: "empty", type: "url", title: "沒有找到相關影片" }];
+  return results;
 }
 
-async function loadList(params = {}) {
-  const page = params.page || 1;
-  const path = params.path || "new";
-  let url = BASE_URL + "/" + path;
-  if (Number(page) > 1) url += "?page=" + page;
-
-  let mode = "normal";
-  if (String(path).includes("chinese-subtitle")) mode = "subtitle";
-  else if (/uncensored-leak|fc2/i.test(String(path))) mode = "leak";
-
-  try {
-    const res = await Widget.http.get(url, { headers: HEADERS });
-    return parseVideoList(res.data, mode);
-  } catch (e) {
-    return [{ id: "err", type: "url", title: "載入失敗", description: String(e.message || e) }];
-  }
+function pageSuffix(page) {
+  const n = parseInt(page,10);
+  return n>1 ? '?page='+n : '';
+}
+function chipPath(raw) {
+  const path = String(raw || '').replace(/^(?:https:\/\/missav\.(?:ws|mrst\.one|fans))?\/cn\//i,'');
+  return /^(actresses|genres|makers|series|tags)\/[^/?#]+$/.test(path) && !/\/\.{1,2}$/.test(path) ? path : '';
+}
+async function loadList(params={}) {
+  const path = chipPath(params.id || params.link || params.url || params) || chipPath(params.path) || params.path || 'new';
+  if (!chipPath(path) && !/^(?:today-hot|weekly-hot|monthly-hot|new|release|fc2|chinese-subtitle|uncensored-leak)$/.test(path)) return [];
+  const html = await readSource(BASE_URL+'/cn/'+path+pageSuffix(params.page),HEADERS);
+  if (!html) return [];
+  const heading = Widget.html.load(html)('h1').first().text().trim();
+  if (path!=='new' && /^(最近更新|最新更新)/.test(heading)) return [];
+  return parseVideoList(html,path==='uncensored-leak'?'leak':path==='chinese-subtitle'?'subtitle':'all');
 }
 
 function pickKeyword(params) {
@@ -276,78 +266,107 @@ function pickKeyword(params) {
   return "";
 }
 
-function cardFromCode(code, extra) {
-  const tail = extra ? code + extra : code;
-  const img = "https://fourhoi.com/" + tail + "/cover.jpg";
-  return {
-    id: BASE_URL + "/" + tail,
-    type: "url",
-    title: extra ? code.toUpperCase() + extra : code.toUpperCase(),
-    coverUrl: img,
-    posterPath: img,
-    backdropPath: img,
-    link: BASE_URL + "/" + tail,
-    description: code.toUpperCase(),
-    mediaType: "movie",
-    extra: { code: code.toUpperCase() }
-  };
+async function searchGlobal(params={}) {
+  const path = chipPath(params.id || params.link || params.url || pickKeyword(params));
+  if (path) return loadList({path,page:params.page});
+  let query=pickKeyword(params);
+  if (!query || /^\.{1,2}$/.test(query)) return [];
+  query=query.replace(/^([a-z]{2,12})[ _]?(\d{2,6})$/i,'$1-$2').replace(/^fc2[-_ ]?(?:ppv[-_ ]?)?(\d{4,})$/i,'fc2-ppv-$1');
+  const html=await readSource(BASE_URL+'/cn/search/'+encodeURIComponent(query)+pageSuffix(params.page),HEADERS);
+  if (!html || !Widget.html.load(html)('h1').first().text().toLowerCase().includes(query.toLowerCase())) return [];
+  const list=parseVideoList(html,'all');
+  return /^(?:[a-z]{2,12}|fc2-ppv)-\d+$/i.test(query) ? list.filter(x=>x.extra.code===query.toUpperCase()) : list;
 }
 
-async function searchByCode(params = {}) {
-  const keyword = pickKeyword(params);
-  if (!keyword) {
-    return ["ipzz-927", "ssis-001", "dldss-534"].map(function (c) {
-      return cardFromCode(c);
-    });
-  }
-  const code = keyword.toLowerCase().replace(/\s+/g, "-");
+const HLS_URL = /^https:\/\/(?:[a-z0-9-]+\.)*(?:mrstcdn\.store|surrit\.com)\/[a-z0-9-]+\/(?:[\w./-]+)\.m3u8(?:\?[^\s"'<>]*)?$/i;
 
+function parseSourcePage(html, code) {
+  const $ = Widget.html.load(html);
+  const canonical = $('link[rel="canonical"]').attr('href') || $('meta[property="og:url"]').attr('content') || '';
+  const m = canonical.match(/^(https:\/\/missav\.(?:mrst\.one|fans))\/(?:[a-z-]+\/)?([a-z0-9_-]+)\/?(?:\?.*)?$/i);
+  if (!m || m[2].toLowerCase() !== code.toLowerCase()) return null;
+  let master = '';
+  $('script').each((_, el) => {
+    const js = $(el).html() || '';
+    if (!/surrit/i.test(js)) return;
+    const strings = [js];
+    const packed = /\}\s*\(\s*'((?:\\.|[^'\\])*)'\s*,\s*(\d+)\s*,\s*\d+\s*,\s*'([^']*)'\.split\('\|'\)/g;
+    let p;
+    while ((p = packed.exec(js))) {
+      if (+p[2] < 2 || +p[2] > 36) continue;
+      const words = p[3].split('|');
+      strings.push(p[1].replace(/\\'/g, "'").replace(/\b[0-9a-z]+\b/g, key => {
+        const n = parseInt(key, +p[2]);
+        return n >= 0 && n < words.length && n.toString(+p[2]) === key && words[n] ? words[n] : key;
+      }));
+    }
+    for (const s of strings) {
+      const found = s.replace(/\\\//g,'/').match(/\bsource\s*=\s*['"](https:\/\/[^'"\s]+\.m3u8(?:\?[^'"\s]+)?)['"]/i);
+      if (found && HLS_URL.test(found[1])) { master = found[1]; return false; }
+    }
+  });
+  return master ? {master, expected:Number($('meta[property="video:duration"],meta[property="og:video:duration"]').first().attr('content')) || 0, cover:$('meta[property="og:image"]').attr('content') || '', page:canonical, headers:{Referer:canonical,Origin:m[1],'User-Agent':HEADERS['User-Agent']}} : null;
+}
+
+function getHlsChild(base, part) {
+  const raw = String(part || '').trim();
+  if (/^https:\/\//i.test(raw)) return raw;
+  if (raw.startsWith('//')) return 'https:' + raw;
+  const host = base.match(/^https:\/\/[^/]+/i);
+  if (!host || !raw || raw.includes(':')) return '';
+  const dir = raw.startsWith('/') ? [] : base.slice(host[0].length).split('?')[0].split('/').filter(Boolean).slice(0,-1);
+  for (const piece of raw.split('/')) {
+    if (piece === '..') dir.pop();
+    else if (piece && piece !== '.') dir.push(piece);
+  }
+  return host[0] + '/' + dir.join('/');
+}
+
+function mediaSeconds(text) {
+  if (!/^#EXTM3U/.test(text) || !/^#EXT-X-ENDLIST/m.test(text) || !/^[^#\s]/m.test(text)) return 0;
+  let sum = 0, match;
+  const duration = /^#EXTINF:([0-9.]+),/gm;
+  while ((match = duration.exec(text))) sum += Number(match[1]);
+  return sum;
+}
+
+async function readSource(url, headers) {
   try {
-    const urls = [
-      BASE_URL + "/search/" + encodeURIComponent(keyword),
-      BASE_URL + "/search/" + encodeURIComponent(code),
-      BASE_URL + "/search?q=" + encodeURIComponent(keyword)
-    ];
-    for (const url of urls) {
-      const res = await Widget.http.get(url, { headers: HEADERS });
-      const list = parseVideoList(res.data, "all");
-      if (list.length && list[0].id !== "empty" && list[0].id !== "err_cf") return list;
-    }
-  } catch (_) {}
-
-  return [
-    cardFromCode(code),
-    cardFromCode(code, "-uncensored-leak"),
-    cardFromCode(code, "-chinese-subtitle")
-  ];
+    const r = await Widget.http.get(url,{headers,allow_redirects:true,timeout:6500});
+    if (!r || Number(r.statusCode || r.status || 200) !== 200 || typeof r.data !== 'string') return '';
+    return r.data.trim();
+  } catch (_) { return ''; }
 }
 
-async function searchGlobal(params = {}) {
-  return await searchByCode(params);
-}
-
-function extractM3u8(html) {
-  if (!html) return "";
-  const packed = html.match(/m3u8\|[^"'<\s]+\|video/i);
-  if (packed) {
-    const s = packed[0].split("|");
-    if (s.length >= 8) {
-      return "https://" + s[7] + "." + s[6] + "/" + s[5] + "-" + s[4] + "-" + s[3] + "-" + s[2] + "-" + s[1] + "/playlist.m3u8";
+async function verifyPlaylists(source) {
+  if (!source) return null;
+  const master = await readSource(source.master,source.headers);
+  if (!master.startsWith('#EXTM3U')) return null;
+  const variants = [];
+  const lines = master.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+  let height = null;
+  for (const line of lines) {
+    if (line.startsWith('#EXT-X-STREAM-INF:')) {
+      const size = line.match(/RESOLUTION=\d+x(\d+)/i);
+      height = size ? Number(size[1]) : 0;
+    } else if (height !== null && !line.startsWith('#')) {
+      const url = getHlsChild(source.master,line);
+      if (HLS_URL.test(url) && !variants.some(v=>v.url===url)) variants.push({url,height});
+      height = null;
     }
   }
-  const seek = html.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}).{0,80}seek/i);
-  if (seek) return "https://surrit.com/" + seek[1] + "/playlist.m3u8";
-  const hostUuid = html.match(/(?:surrit|nineyu|fourhoi|sixyik)\.(?:com|store)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-  if (hostUuid) return "https://surrit.com/" + hostUuid[1] + "/playlist.m3u8";
-  const direct = html.match(/https?:\/\/[^"'\\\s]+\/playlist\.m3u8/i);
-  return direct ? direct[0].replace(/\\+/g, "") : "";
+  if (!variants.length && mediaSeconds(master)>300) variants.push({url:source.master,height:0});
+  const order = h => h===720 ? 0 : h===480 ? 1 : h>=1080 ? 2 : 3;
+  variants.sort((a,b)=>order(a.height)-order(b.height));
+  const tested = await Promise.all(variants.slice(0,5).map(async v => {
+    const body = v.url===source.master ? master : await readSource(v.url,source.headers);
+    const seconds = mediaSeconds(body);
+    return seconds>300 && (!source.expected || seconds>=source.expected*0.90) ? {url:v.url,height:v.height,seconds} : null;
+  }));
+  const available = tested.filter(Boolean);
+  if (available.length) return {url:available[0].url,headers:source.headers,page:source.page,cover:source.cover,available};
+  return null;
 }
-
-
-
-// ============================================================================
-// 🎬 Forward Universal JAV Metadata Engine (剧照/预告片/团队/标签增强引擎)
-// ============================================================================
 
 const JAV_MGSTAGE_PREFIXES = new Set(["ABF", "ABW", "JUFE", "MAAN", "PPT", "SIRO", "LUXU", "GANA", "ABP", "CHN", "SQTE", "FSDSS"]);
 
@@ -429,30 +448,6 @@ function buildJavBackdrops(titleOrCode) {
   return urls;
 }
 
-function buildJavTrailers(titleOrCode) {
-  const parts = parseJavCode(titleOrCode);
-  if (!parts) return [];
-  const first = parts.code[0];
-  const folder = parts.code.slice(0, 3);
-  const videoUrl = `https://media.javtrailers.com/hlsvideo/freepv/${first}/${folder}/${parts.code}/playlist.m3u8`;
-
-  let coverUrl = `https://pics.dmm.co.jp/digital/video/${parts.code}/${parts.code}pl.jpg`;
-  if (JAV_MGSTAGE_PREFIXES.has(parts.prefix)) {
-    coverUrl = `https://image.mgstage.com/images/prestige/${parts.prefixLower}/${parts.number3}/pb_e_${parts.prefixLower}-${parts.number3}.jpg`;
-  }
-
-  return [{
-    id: `trailer-${parts.dvdId}`,
-    title: `预告片 (${parts.dvdId})`,
-    url: videoUrl,
-    videoUrl: videoUrl,
-    coverUrl: coverUrl,
-    posterPath: coverUrl,
-    mediaType: "movie",
-    playerType: "app"
-  }];
-}
-
 async function resolveActressAvatar(name) {
   if (!isValidActressName(name)) return "";
   
@@ -472,7 +467,7 @@ async function resolveActressAvatar(name) {
 
   // 2. 备选尝试从 MissAV 获取
   try {
-    const searchUrl = `https://missav.fans/cn/actresses/${encodeURIComponent(name)}`;
+    const searchUrl = `${BASE_URL}/cn/actresses/${encodeURIComponent(name)}`;
     const res = await Widget.http.get(searchUrl, {
       headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)" }
     });
@@ -517,7 +512,7 @@ async function fetchFallbackActorsFromJavDb(dvdId) {
           if (isValidActressName(name)) {
             actors.push({
               name,
-              link: href.startsWith("http") ? href : `https://javdb.com${href}`
+              link: `${BASE_URL}/cn/actresses/${encodeURIComponent(name)}`
             });
           }
         });
@@ -527,54 +522,6 @@ async function fetchFallbackActorsFromJavDb(dvdId) {
   } catch (_) {
     return [];
   }
-}
-
-async function buildPeoplesWithAvatars(actorsList, dvdId) {
-  // 先清洗传入的演员列表，剔除单字及无效词
-  let validActors = (Array.isArray(actorsList) ? actorsList : []).filter(a => {
-    const name = typeof a === "string" ? a.trim() : (a.name || a.title || "").trim();
-    const link = typeof a === "object" ? (a.link || "") : "";
-    return isValidActressName(name) && !isActressNavOrFilterLink(link);
-  });
-
-  // 如果页面完全没抓到有效女优，且有番号，尝试从 JavDB 补全真实主演
-  if (validActors.length === 0 && dvdId) {
-    try {
-      const fallbackActors = await fetchFallbackActorsFromJavDb(dvdId);
-      if (fallbackActors && fallbackActors.length > 0) {
-        validActors = fallbackActors;
-      }
-    } catch (_) {}
-  }
-
-  if (validActors.length === 0) return [];
-
-  const results = [];
-  const seen = new Set();
-
-  for (const a of validActors) {
-    const name = typeof a === "string" ? a.trim() : (a.name || a.title || "").trim();
-    if (!isValidActressName(name) || seen.has(name)) continue;
-    seen.add(name);
-
-    let avatar = typeof a === "object" ? (a.avatar || a.image || "") : "";
-    const id = typeof a === "object" && a.link ? a.link : `actress:${encodeURIComponent(name)}`;
-    
-    // 如果没有自带头像，尝试异步解析头像
-    if (!avatar) {
-      try {
-        avatar = await resolveActressAvatar(name);
-      } catch (_) {}
-    }
-
-    results.push({
-      id: id,
-      title: name,
-      avatar: avatar || "",
-      role: "主演"
-    });
-  }
-  return results;
 }
 
 function buildGenreItems(tagsList) {
@@ -593,11 +540,21 @@ function buildGenreItems(tagsList) {
 
 
 
+function slugOf(input) {
+  const raw=typeof input==='object' && input ? (input.link || input.url || input.id || '') : String(input || '');
+  const m=String(raw).trim().match(/^(?:https:\/\/missav\.(?:ws|fans|mrst\.one)\/(?:dm\d+\/)?(?:cn\/|en\/|ja\/)?)?([a-z0-9_-]{3,80})\/?(?:[?#].*)?$/i);
+  return m && /\d/.test(m[1]) ? m[1].toLowerCase() : '';
+}
 async function loadDetail(link) {
-  const url = typeof link === "object" && link ? (link.link || link.id || link.url) : String(link || "");
+  const slug=slugOf(link);
+  const url=slug ? BASE_URL+'/cn/'+slug : '';
+  const empty={id:url,type:'detail',title:slug.toUpperCase() || '無效連結',link:url,description:'未找到可验证正片'};
+  if (!slug) return empty;
   try {
-    const res = await Widget.http.get(url, { headers: Object.assign({}, HEADERS, { Referer: url }) });
-    const html = res.data || "";
+    const html=await readSource(url,HEADERS);
+    const source=html && parseSourcePage(html,slug);
+    if (!source) return empty;
+    const playback=verifyPlaylists(source);
     let title = "";
     let cover = "";
     const actors = [];
@@ -634,10 +591,10 @@ async function loadDetail(link) {
       });
 
       // 提取分类与标签
-      $("a[href*='/genres/'], a[href*='chinese-subtitle']").each((_, el) => {
+      $("[class*=text-secondary] a[href]").each((_, el) => {
         const name = $(el).text().trim();
         const href = $(el).attr("href") || "";
-        if (name && !tags.find(t => t.title === name)) {
+        if (chipPath(href) && !href.includes("/actresses/") && name && !tags.find(t => t.title === name)) {
           tags.push({ title: name, link: href.startsWith("http") ? href : `${BASE_URL}${href}` });
         }
       });
@@ -648,85 +605,39 @@ async function loadDetail(link) {
       title = m ? m[1].replace(/\s*[|—–-].*$/, "").trim() : "MissAV";
     }
 
-    const videoUrl = extractM3u8(html);
-    if (!videoUrl) {
-      return { id: url, type: "detail", title: title || "解析失敗", description: "未找到播放地址", link: url, playerType: "app" };
-    }
-
-    // 结合 Universal JAV Metadata Engine (带番号智能补全)
-    const dvdId = parseJavCode(title || url);
-    const backdropPaths = dvdId ? buildJavBackdrops(dvdId.dvdId) : [];
-    const trailers = dvdId ? buildJavTrailers(dvdId.dvdId) : undefined;
-    const peoples = await buildPeoplesWithAvatars(actors, dvdId ? dvdId.dvdId : "");
-    const genreItems = buildGenreItems(tags);
-
-    return {
-      id: url,
-      type: "detail",
-      title: title,
-      link: url,
-      posterPath: cover,
-      coverUrl: cover,
-      backdropPath: cover,
-      videoUrl: videoUrl,
-      playerType: "app",
-      actors: actors.length > 0 ? actors : undefined,
-      peoples: peoples.length > 0 ? peoples : undefined,
-      genreItems: genreItems.length > 0 ? genreItems : undefined,
-      backdropPaths: backdropPaths.length > 0 ? backdropPaths : undefined,
-      trailers: trailers,
-      customHeaders: {
-        "User-Agent": HEADERS["User-Agent"],
-        "Referer": url,
-        "Origin": BASE_URL
-      }
-    };
-  } catch (e) {
-    return { id: url, type: "detail", title: "加載出錯", description: String(e.message || e), link: url, playerType: "app" };
-  }
+    const code=baseCode(slug).toUpperCase();
+    const dvdId=parseJavCode(code);
+    const backdropPaths=dvdId ? buildJavBackdrops(dvdId.dvdId) : [];
+    const genreItems=buildGenreItems(tags);
+    const peoples=actors.map(a=>({id:a.link,title:a.name,role:'主演',avatar:''}));
+    // Only include optional metadata available by the time HLS is ready.
+    if (!actors.length && dvdId) fetchFallbackActorsFromJavDb(dvdId.dvdId).then(rows=>{
+      for(const row of rows) peoples.push({id:row.link,title:row.name,role:'主演',avatar:''});
+    }).catch(()=>{});
+    peoples.slice(0,2).forEach(person=>resolveActressAvatar(person.title).then(img=>{
+      if (img) person.avatar=person.imgSrc=person.image=img;
+    }).catch(()=>{}));
+    const stream=await playback;
+    if (!stream) return Object.assign(empty,{title,posterPath:cover,genreItems,peoples});
+    const resources=stream.available.map(v=>{
+      const label='123AV '+(v.height?v.height+'P':'正片')+' · '+code;
+      return {name:label,title:label,id:v.url,url:v.url,videoUrl:v.url,mediaType:'movie',playerType:'app',customHeaders:stream.headers,extra:{code,slug}};
+    });
+    return {id:url,link:url,type:'detail',mediaType:'movie',title,extra:{code,slug},
+      posterPath:cover,coverUrl:cover,backdropPath:cover,imgSrc:cover,actors,peoples,genreItems,backdropPaths,
+      playerType:'app',videoUrl:stream.url,customHeaders:stream.headers,resources};
+  } catch (_) { return empty; }
 }
 
-
-async function loadResource(params = {}) {
-  try {
-    let link = typeof params === "object" && params ? (params.link || params.url || params.id) : String(params || "");
-    let videoUrl = (params && params.videoUrl) || "";
-
-    if (!videoUrl && link && link.startsWith("http")) {
-      const detail = await loadDetail(link);
-      if (detail && detail.videoUrl) {
-        videoUrl = detail.videoUrl;
-      }
-    }
-
-    if (!videoUrl && params) {
-      const kw = params.code || params.title || params.keyword;
-      if (kw) {
-        const list = await searchByCode({ keyword: kw });
-        if (list && list.length > 0 && list[0].link) {
-          const detail = await loadDetail(list[0].link);
-          if (detail && detail.videoUrl) {
-            videoUrl = detail.videoUrl;
-          }
-        }
-      }
-    }
-
-    if (videoUrl) {
-      return [{
-        name: (params && params.title) || "123AV (MissAV)",
-        description: "Surrit HLS 原畫播放源 | 建議使用應用播放器",
-        url: videoUrl,
-        playerType: "app",
-        customHeaders: {
-          "User-Agent": HEADERS["User-Agent"],
-          "Referer": link || BASE_URL + "/",
-          "Origin": BASE_URL
-        }
-      }];
-    }
-    return [];
-  } catch (e) {
-    return [];
+async function loadResource(params={}) {
+  if (!params) return [];
+  let slug=slugOf(params);
+  if (!slug) {
+    const key=String(params.extra?.slug || params.code || params.extra?.code || params.title || pickKeyword(params)).trim();
+    const match=key.match(/\b(fc2[-_ ]?(?:ppv[-_ ]?)?\d{4,}|[a-z]{2,12}[-_ ]?\d{2,6})(?:-chinese-subtitle|-uncensored-leak)?\b/i);
+    if (!match) return [];
+    slug=match[0].toLowerCase().replace(/^fc2[-_ ]?(?:ppv[-_ ]?)?(\d+)$/,'fc2-ppv-$1').replace(/^([a-z]+)[ _]?(\d+)$/,'$1-$2');
   }
+  const detail=await loadDetail(slug);
+  return detail.resources || [];
 }
